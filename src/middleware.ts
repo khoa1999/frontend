@@ -1,71 +1,35 @@
 // middleware.ts
-import { NextResponse } from 'next/server';
-import type { NextRequest } from 'next/server';
+import { clerkMiddleware, createRouteMatcher } from '@clerk/nextjs/server'
 
-// Name of your authentication cookie
-const AUTH_COOKIE_NAME = 'sessionToken';
+// Define routes that should stay public (no session required)
+const isPublicRoute = createRouteMatcher([
+  '/',
+  '/auth/(.*)', // covers /auth/login, /auth/register, /auth/recovery, ...
+])
 
-// Paths that do NOT require authentication.
-// For prefix matches (like directories), ensure they end with a slash.
-const PUBLIC_PATHS = [                  // Landing page (adjust as needed)
-  '/auth/login',
-  '/auth/recovery',      // Recovery page
-  '/auth/logout',        // Logout page (page that might trigger API call)
-  '/auth/register',
-  '/favicon.ico',        // Favicon
-  // Example of a public directory: '/public-docs/'
-];
+export default clerkMiddleware(
+  async (auth, req) => {
+    const { userId, redirectToSignIn } = await auth()
 
-// Paths that authenticated users should be redirected away from (to the dashboard).
-// These are typically public pages like login, register, or a root landing page that shows a login form.
-const AUTH_SENSITIVE_PUBLIC_PATHS = ['/auth/login', '/auth/recovery', '/', '/auth/register'];
-
-
-function isActuallyPublic(pathname: string): boolean {
-  return PUBLIC_PATHS.some(publicPath => {
-    // For paths ending with a slash (and not just '/'), treat them as prefixes.
-    // The root '/' is a special case for exact match.
-    if (publicPath === '/') {
-      return pathname === '/';
+    // If the user isn’t authenticated and the route isn’t public, redirect them
+    if (!userId && !isPublicRoute(req)) {
+      return redirectToSignIn({ returnBackUrl: req.url })
     }
-    if (publicPath.endsWith('/') && publicPath.length > 1) { // e.g. /docs/
-      return pathname.startsWith(publicPath);
-    }
-    // Otherwise, require an exact match for files or specific routes
-    return pathname === publicPath;
-  });
-}
+  },
+  // Prefer environment variables in production – these are just sensible defaults
+  {
+    signInUrl: '/auth/login',
+    signUpUrl: '/auth/register',
+  },
+)
 
-export function middleware(request: NextRequest) {
-  const { pathname } = request.nextUrl;
-  const sessionToken = request.cookies.get(AUTH_COOKIE_NAME)?.value;
-
-  const isPathPublic = isActuallyPublic(pathname);
-
-  if (sessionToken) {
-    // User is authenticated
-    // If they are on a sensitive public page (like login), redirect to dashboard
-    if (AUTH_SENSITIVE_PUBLIC_PATHS.includes(pathname)) {
-      return NextResponse.redirect(new URL('/dashboard', request.url));
-    }
-    // Otherwise, allow access (they are authenticated and not on a page they should be redirected from)
-    return NextResponse.next();
-  } else {
-    // User is NOT authenticated
-    // If the path is not public, redirect to login
-    if (!isPathPublic) {
-      const loginUrl = new URL('/auth/login', request.url);
-      loginUrl.searchParams.set('redirectedFrom', pathname); // Pass original path
-      return NextResponse.redirect(loginUrl);
-    }
-    // Else, user is not authenticated, but the path is public. Allow access.
-    return NextResponse.next();
-  }
-}
-
-// This matcher excludes static files, images, Next.js internals, and public assets
+// Run Clerk’s middleware for every path except Next.js internals & static assets,
+// and *always* for API / tRPC routes (recommended pattern from Clerk docs).
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|carousel/|.*\\.svg|favicon.ico|images|api/auth/callback).*)',
+    // Skip Next.js internals and common static files unless found in search params
+    '/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)',
+    // Always run for API or tRPC routes
+    '/(api|trpc)(.*)',
   ],
-};
+}
